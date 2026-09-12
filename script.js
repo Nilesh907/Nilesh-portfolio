@@ -63,33 +63,97 @@ window.addEventListener('scroll', () => {
     if (window.scrollY >= s.offsetTop - 130) current = s.id;
   });
   navLinks.forEach(l => {
+    l.classList.toggle('active', l.getAttribute('href') === `#${current}`);
     l.style.color = l.getAttribute('href') === `#${current}` ? 'var(--accent)' : '';
   });
 });
 
-// ---- SCROLL REVEAL — non-project elements only ----
-const revealObserver = new IntersectionObserver((entries) => {
-  entries.forEach(e => {
-    if (e.isIntersecting) {
-      e.target.classList.add('visible');
-      revealObserver.unobserve(e.target);
-    }
+// ---- SCROLL REVEAL SYSTEM ----
+// All of this only matters visually because CSS hides these elements
+// under the .js class (added at the very top of <head>). If anything
+// here fails to run, the safety net below forces everything visible —
+// content should never depend on JS succeeding to simply be seen.
+
+// A .reveal element fades/rises in place; a .slide-reveal element needs
+// its direction-specific class toggled instead. One helper keeps both
+// systems in sync everywhere visibility gets applied.
+function markVisible(el) {
+  el.classList.add(el.classList.contains('slide-reveal') ? 'slide-visible' : 'visible');
+}
+
+if ('IntersectionObserver' in window) {
+
+  // ---- single elements (.reveal, .slide-reveal) not inside a group ----
+  // (group members are handled by groupObserver below so they stagger
+  // together instead of each firing independently the moment 15% shows.)
+  const revealObserver = new IntersectionObserver((entries) => {
+    entries.forEach(e => {
+      if (e.isIntersecting) {
+        markVisible(e.target);
+        revealObserver.unobserve(e.target);
+      }
+    });
+  }, { threshold: 0.15 });
+  document.querySelectorAll('.reveal, .slide-reveal').forEach(el => {
+    if (!el.closest('.reveal-group')) revealObserver.observe(el);
   });
-}, { threshold: 0.1 });
 
-document.querySelectorAll('.reveal').forEach(el => revealObserver.observe(el));
+  // ---- orchestrated groups (.reveal-group > .reveal-item / .slide-reveal) ----
+  // Each group reveals as one cascading sequence, staggered by DOM order,
+  // rather than every card animating independently and at random.
+  const STAGGER_STEP_MS = 70;
+  const STAGGER_BASE_MS = 150; // first card ~150ms after its section starts rising, per spec
+  const groupObserver = new IntersectionObserver((entries) => {
+    entries.forEach(entry => {
+      if (!entry.isIntersecting) return;
+      const items = entry.target.querySelectorAll('.reveal-item, .slide-reveal');
+      items.forEach((item, i) => {
+        item.style.setProperty('--stagger-delay', `${STAGGER_BASE_MS + i * STAGGER_STEP_MS}ms`);
+        markVisible(item);
+      });
+      groupObserver.unobserve(entry.target);
+    });
+  }, { threshold: 0.12 });
+  document.querySelectorAll('.reveal-group').forEach(el => groupObserver.observe(el));
 
-// ---- PROJECT CARD STACK ANIMATION — projects section only ----
-const stackObserver = new IntersectionObserver((entries) => {
-  entries.forEach(e => {
-    if (e.isIntersecting) {
-      e.target.classList.add('stack-visible');
-      stackObserver.unobserve(e.target);
-    }
-  });
-}, { threshold: 0.12 });
+  // ---- project cards ----
+  const stackObserver = new IntersectionObserver((entries) => {
+    entries.forEach(e => {
+      if (e.isIntersecting) {
+        e.target.classList.add('stack-visible');
+        stackObserver.unobserve(e.target);
+      }
+    });
+  }, { threshold: 0.12 });
+  document.querySelectorAll('.project-block').forEach(card => stackObserver.observe(card));
 
-document.querySelectorAll('.project-block').forEach(card => stackObserver.observe(card));
+  // ---- whole-section slide-up — the main, obvious effect ----
+  const sectionObserver = new IntersectionObserver((entries) => {
+    entries.forEach(e => {
+      if (e.isIntersecting) {
+        e.target.classList.add('section-visible');
+        sectionObserver.unobserve(e.target); // plays once, not on every scroll up/down
+      }
+    });
+  }, { threshold: 0.15, rootMargin: '0px 0px -8% 0px' });
+  document.querySelectorAll('section.section-fade-slide').forEach(el => sectionObserver.observe(el));
+
+} else {
+  // No IntersectionObserver support — just show everything immediately.
+  document.querySelectorAll('.reveal, .reveal-item, .slide-reveal').forEach(markVisible);
+  document.querySelectorAll('.project-block').forEach(el => el.classList.add('stack-visible'));
+  document.querySelectorAll('section.section-fade-slide').forEach(el => el.classList.add('section-visible'));
+}
+
+// ---- FAIL-SAFE — if something above throws or a group never intersects
+// (e.g. content shorter than the trigger threshold), force everything
+// visible after a short delay so nothing is ever stuck hidden. ----
+setTimeout(() => {
+  document.querySelectorAll('.reveal:not(.visible), .reveal-item:not(.visible)').forEach(el => el.classList.add('visible'));
+  document.querySelectorAll('.slide-reveal:not(.slide-visible)').forEach(el => el.classList.add('slide-visible'));
+  document.querySelectorAll('.project-block:not(.stack-visible)').forEach(el => el.classList.add('stack-visible'));
+  document.querySelectorAll('section.section-fade-slide:not(.section-visible)').forEach(el => el.classList.add('section-visible'));
+}, 2500);
 
 // ---- CLOSE MOBILE MENU ON OUTSIDE CLICK ----
 document.addEventListener('click', (e) => {
@@ -172,24 +236,141 @@ if (typedRoleEl) {
   }
 }
 
-// ---- CONTACT FORM (static site — opens a pre-filled mailto link) ----
+// ---- CONTACT FORM — inline validation, char counter, and a submission
+// method that needs zero setup (no third-party service, no server). ----
 const contactForm = document.getElementById('contactForm');
 const formNote = document.getElementById('formNote');
+
+function setFormState(state, message) {
+  if (!contactForm) return;
+  contactForm.classList.remove('form-state-loading', 'form-state-success', 'form-state-error');
+  if (state) contactForm.classList.add(`form-state-${state}`);
+  if (formNote) formNote.textContent = message;
+}
+
+// ---- inline field validation ----
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function showFieldError(field, errorEl, message) {
+  field.classList.add('input-error');
+  if (errorEl) { errorEl.textContent = message; errorEl.classList.add('visible'); }
+}
+function clearFieldError(field, errorEl) {
+  field.classList.remove('input-error');
+  if (errorEl) { errorEl.textContent = ''; errorEl.classList.remove('visible'); }
+}
+function validateField(id) {
+  const field = document.getElementById(id);
+  const errorEl = document.getElementById(`${id}-error`);
+  if (!field) return true;
+  const value = field.value.trim();
+
+  if (id === 'cf-name' && !value) {
+    showFieldError(field, errorEl, 'Please enter your name.');
+    return false;
+  }
+  if (id === 'cf-email') {
+    if (!value) { showFieldError(field, errorEl, 'Please enter your email.'); return false; }
+    if (!EMAIL_RE.test(value)) { showFieldError(field, errorEl, 'Enter a valid email address.'); return false; }
+  }
+  if (id === 'cf-message' && !value) {
+    showFieldError(field, errorEl, 'Please enter a message.');
+    return false;
+  }
+  clearFieldError(field, errorEl);
+  return true;
+}
+
 if (contactForm) {
+  ['cf-name', 'cf-email', 'cf-message'].forEach(id => {
+    const field = document.getElementById(id);
+    if (!field) return;
+    field.addEventListener('blur', () => validateField(id));
+    field.addEventListener('input', () => {
+      // Once a field has an error showing, re-validate live as they fix it.
+      if (field.classList.contains('input-error')) validateField(id);
+    });
+  });
+
+  // ---- character counter for the message field ----
+  const messageField = document.getElementById('cf-message');
+  const charCounter = document.getElementById('charCounter');
+  if (messageField && charCounter) {
+    const MAX_CHARS = 500;
+    messageField.addEventListener('input', () => {
+      const len = messageField.value.length;
+      charCounter.textContent = `${len} / ${MAX_CHARS}`;
+      charCounter.classList.toggle('near-limit', len >= MAX_CHARS * 0.9 && len < MAX_CHARS);
+      charCounter.classList.toggle('at-limit', len >= MAX_CHARS);
+    });
+  }
+
+  // IMPORTANT: window.open() is called synchronously, directly inside this
+  // click-triggered handler, with nothing async (no setTimeout) in between.
+  // That's deliberate — browsers only allow a popup/new-tab to open without
+  // being silently blocked when it happens as a direct result of a real
+  // user click. Any delay in between (even a fast one) breaks that chain
+  // and Chrome/Edge will block it with zero visible warning.
   contactForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    const name = document.getElementById('cf-name').value.trim();
-    const email = document.getElementById('cf-email').value.trim();
-    const message = document.getElementById('cf-message').value.trim();
-    if (!name || !email || !message) return;
+    const nameField = document.getElementById('cf-name');
+    const emailField = document.getElementById('cf-email');
+
+    const nameValid = validateField('cf-name');
+    const emailValid = validateField('cf-email');
+    const messageValid = validateField('cf-message');
+    if (!nameValid || !emailValid || !messageValid) {
+      setFormState('error', 'Please fix the highlighted fields before sending.');
+      return;
+    }
+
+    const name = nameField.value.trim();
+    const email = emailField.value.trim();
+    const message = messageField.value.trim();
 
     const subject = encodeURIComponent(`Portfolio inquiry from ${name}`);
     const body = encodeURIComponent(`${message}\n\n— ${name} (${email})`);
-    window.location.href = `mailto:nileshsen873@gmail.com?subject=${subject}&body=${body}`;
+    const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=nileshsen873@gmail.com&su=${subject}&body=${body}`;
+    const mailtoUrl = `mailto:nileshsen873@gmail.com?subject=${subject}&body=${body}`;
 
-    if (formNote) formNote.textContent = 'Opening your email app…';
+    const gmailTab = window.open(gmailUrl, '_blank');
+    if (!gmailTab) {
+      // Extremely rare fallback — only if the browser blocks even a
+      // synchronous, click-triggered new tab.
+      window.location.href = mailtoUrl;
+    }
+    setFormState('success', '✓ Opening Gmail with your message ready — send it from the new tab.');
   });
 }
+
+// ---- ARCHITECTURE MODAL — clean technical diagram, no flashy animation ----
+document.querySelectorAll('[data-arch-trigger]').forEach(trigger => {
+  const modal = document.getElementById(trigger.getAttribute('data-arch-trigger'));
+  if (!modal) return;
+  const closeBtn = modal.querySelector('.arch-modal-close');
+  let lastFocused = null;
+
+  function openModal() {
+    lastFocused = document.activeElement;
+    modal.hidden = false;
+    document.body.style.overflow = 'hidden';
+    requestAnimationFrame(() => modal.classList.add('arch-modal-open'));
+    if (closeBtn) closeBtn.focus();
+  }
+  function closeModal() {
+    modal.classList.remove('arch-modal-open');
+    document.body.style.overflow = '';
+    setTimeout(() => { modal.hidden = true; }, 250);
+    if (lastFocused) lastFocused.focus();
+  }
+
+  trigger.addEventListener('click', openModal);
+  if (closeBtn) closeBtn.addEventListener('click', closeModal);
+  modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !modal.hidden) closeModal();
+  });
+});
 
 // ---- MAGNETIC BUTTONS (subtle pull toward cursor, desktop only) ----
 if (!prefersReducedMotion && window.matchMedia('(hover: hover)').matches) {
